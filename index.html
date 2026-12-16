@@ -1,2 +1,317 @@
 
-https://leunamhhee.github.io/juego-de-armas-camara-trasera/
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Guerra AR</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#0d1117;color:#fff;font-family:system-ui,sans-serif}
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+#gl{pointer-events:none}
+video{object-fit:cover}
+canvas{touch-action:none}
+.screen{position:fixed;inset:0;background:#0d1117;overflow:auto;padding:18px;display:none;z-index:5}
+.screen.on{display:block}
+.box{max-width:460px;margin:0 auto}
+h1{font-size:34px;letter-spacing:2px;text-align:center;margin:6px 0 14px;color:#ffb02e}
+h2{font-size:15px;margin:16px 0 8px;color:#8b98a9;text-transform:uppercase}
+input{width:100%;padding:13px;border-radius:10px;border:1px solid #30363d;background:#161b22;color:#fff;font-size:16px;margin-bottom:8px;-webkit-user-select:text;user-select:text}
+button{padding:13px 16px;border:0;border-radius:10px;background:#ffb02e;color:#111;font-weight:800;font-size:15px}
+button.w{width:100%;margin-top:8px}
+button.g{background:#21262d;color:#fff}
+.row{display:flex;justify-content:space-between;align-items:center;background:#161b22;border-radius:10px;padding:10px 12px;margin-bottom:6px;gap:8px}
+.row small{color:#8b98a9;display:block}
+.muted{color:#8b98a9;font-size:14px;line-height:1.4}
+#invite{position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:9;background:#1f2937;border:2px solid #ffb02e;border-radius:14px;padding:14px;width:min(92vw,380px);display:none;text-align:center}
+#invite button{margin:10px 4px 0}
+#msg{position:fixed;left:0;right:0;bottom:10px;text-align:center;z-index:10;pointer-events:none;font-weight:700;text-shadow:0 1px 4px #000}
+.hud{position:fixed;z-index:3;display:none}
+.playing .hud{display:block}
+.rb{width:74px;height:74px;border-radius:50%;background:#0007;border:3px solid #fffa;color:#fff;font-size:13px;padding:0}
+#fire{right:22px;bottom:34px;width:96px;height:96px;background:#e5383bcc}
+#reload{right:134px;bottom:26px}
+#swap{left:22px;bottom:34px}
+#weapon{right:34px;bottom:146px}
+#exit{left:12px;top:12px;width:44px;height:44px;border-radius:50%;background:#0007;color:#fff;padding:0}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+<canvas id="cv"></canvas>
+
+<div class="screen on" id="s-start"><div class="box">
+  <h1>GUERRA AR</h1>
+  <input id="name" maxlength="12" placeholder="Tu nombre">
+  <input id="squad" maxlength="16" placeholder="Código de escuadrón (ej. LOBOS)">
+  <p class="muted">Tú y tus amigos deben escribir el mismo código para verse.</p>
+  <button class="w" id="enter">ENTRAR EN LÍNEA</button>
+  <button class="w g" id="solo">Practicar solo</button>
+  <p class="muted" style="margin-top:14px;font-size:11px">Modelos 3D (CC BY 4.0): "Brazo_Escopeta" de BelBox y "Pack de Armas" de Caio de Oliveira, en Sketchfab.</p>
+</div></div>
+
+<div class="screen" id="s-lobby"><div class="box">
+  <h1>CUARTEL</h1>
+  <p class="muted" id="who"></p>
+  <button class="w g" id="share">Mandar enlace a un amigo</button>
+  <h2>Jugadores conectados</h2><div id="online"></div>
+  <h2>Tu partida</h2><div id="party"></div>
+  <button class="w" id="go">EMPEZAR GUERRA</button>
+  <button class="w g" id="leave">Salir de la partida</button>
+</div></div>
+
+<div class="screen" id="s-end"><div class="box">
+  <h1 id="endTitle"></h1><div id="podium"></div>
+  <button class="w" id="back">Continuar</button>
+</div></div>
+
+<div id="invite"><div id="invText"></div><button id="yes">Aceptar</button><button id="no" class="g">No</button></div>
+<button class="hud" id="exit">✕</button>
+<button class="hud rb" id="swap">CAMBIAR<br>RIVAL</button>
+<button class="hud rb" id="reload">RECARGA</button>
+<button class="hud rb" id="weapon">CAMBIAR<br>ARMA</button>
+<button class="hud rb" id="fire">FUEGO</button>
+<div id="msg"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script id="m-brazo" type="text/plain"> (aqui va el modelo en base64) </script>
+<script id="m-armas" type="text/plain"> (aqui va el modelo en base64) </script>
+<script>
+const $=id=>document.getElementById(id);
+/* ---------- armas 3D (modelos GLB) ---------- */
+const G3=(()=>{
+const c=document.getElementById('gl'),gl=c.getContext('webgl',{alpha:true,antialias:true,premultipliedAlpha:false});
+if(!gl)return{draw(){},clear(){},ready:false};
+gl.getExtension('OES_element_index_uint');
+const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(o));return o};
+const pr=gl.createProgram();
+gl.attachShader(pr,sh(35633,`attribute vec3 p,n;attribute vec2 uv;attribute vec4 j,w;uniform mat4 P,M,J[30];uniform float skin;varying vec2 vu;varying vec3 vn;
+void main(){mat4 m=M;if(skin>.5)m=M*(w.x*J[int(j.x)]+w.y*J[int(j.y)]+w.z*J[int(j.z)]+w.w*J[int(j.w)]);vu=uv;vn=normalize((m*vec4(n,0.)).xyz);gl_Position=P*m*vec4(p,1.);}`));
+gl.attachShader(pr,sh(35632,`precision mediump float;uniform sampler2D t;uniform vec4 col;varying vec2 vu;varying vec3 vn;
+void main(){vec3 N=normalize(vn);float d=max(dot(N,normalize(vec3(-.4,.8,.5))),0.);float f=max(dot(N,normalize(vec3(.6,.1,.6))),0.);
+vec3 b=texture2D(t,vu).rgb*col.rgb;gl_FragColor=vec4(b*(.75+.6*d+.25*f)+.06*d+.03*f,1.);}`));
+gl.linkProgram(pr);gl.useProgram(pr);
+const A={},U={};for(const a of['p','n','uv','j','w'])A[a]=gl.getAttribLocation(pr,a);for(const u of['P','M','J[0]','skin','col','t'])U[u]=gl.getUniformLocation(pr,u);
+
+/* matrices (por columnas) */
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o};
+const trs=(t,q,s)=>{const[x,y,z,w]=q,[a,b,d]=s;return new Float32Array([(1-2*(y*y+z*z))*a,2*(x*y+z*w)*a,2*(x*z-y*w)*a,0,2*(x*y-z*w)*b,(1-2*(x*x+z*z))*b,2*(y*z+x*w)*b,0,2*(x*z+y*w)*d,2*(y*z-x*w)*d,(1-2*(x*x+y*y))*d,0,t[0],t[1],t[2],1])};
+function inv(m){const o=new Float32Array(16),[a,b,c,d,e,f,g,h,i,j,k,l,n,p,q,r]=m;
+  const s0=a*f-b*e,s1=a*g-c*e,s2=a*h-d*e,s3=b*g-c*f,s4=b*h-d*f,s5=c*h-d*g,c0=i*p-j*n,c1=i*q-k*n,c2=i*r-l*n,c3=j*q-k*p,c4=j*r-l*p,c5=k*r-l*q;
+  const x=1/(s0*c5-s1*c4+s2*c3+s3*c2-s4*c1+s5*c0);
+  o.set([f*c5-g*c4+h*c3,-b*c5+c*c4-d*c3,p*s5-q*s4+r*s3,-j*s5+k*s4-l*s3,-e*c5+g*c2-h*c1,a*c5-c*c2+d*c1,-n*s5+q*s2-r*s1,i*s5-k*s2+l*s1,e*c4-f*c2+h*c0,-a*c4+b*c2-d*c0,n*s4-p*s2+r*s0,-i*s4+j*s2-l*s0,-e*c3+f*c1-g*c0,a*c3-b*c1+c*c0,-n*s3+p*s1-q*s0,i*s3-j*s1+k*s0].map(v=>v*x));return o}
+const I=()=>new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+
+async function load(id){
+  const bin=Uint8Array.from(atob(document.getElementById(id).textContent.trim()),ch=>ch.charCodeAt(0)).buffer;
+  const len=new DataView(bin).getUint32(12,true),j=JSON.parse(new TextDecoder().decode(new Uint8Array(bin,20,len))),off=28+len;
+  const acc=i=>{const a=j.accessors[i],v=j.bufferViews[a.bufferView],T={5126:Float32Array,5125:Uint32Array,5123:Uint16Array,5121:Uint8Array}[a.componentType],
+    k={SCALAR:1,VEC2:2,VEC3:3,VEC4:4,MAT4:16}[a.type],o=off+(v.byteOffset||0)+(a.byteOffset||0),st=v.byteStride||k*T.BYTES_PER_ELEMENT;
+    const out=new T(a.count*k),dv=new Uint8Array(out.buffer),src=new Uint8Array(bin);
+    for(let n=0;n<a.count;n++)dv.set(src.subarray(o+n*st,o+n*st+k*T.BYTES_PER_ELEMENT),n*k*T.BYTES_PER_ELEMENT);
+    return{d:out,k,type:a.componentType,count:a.count}};
+  const tex=[];
+  for(const img of j.images||[]){const v=j.bufferViews[img.bufferView];
+    const bm=await createImageBitmap(new Blob([new Uint8Array(bin,off+(v.byteOffset||0),v.byteLength)],{type:img.mimeType}),{premultiplyAlpha:'none'});
+    const s=1024,cn=document.createElement('canvas');cn.width=cn.height=s;cn.getContext('2d').drawImage(bm,0,0,s,s);
+    const t=gl.createTexture();gl.bindTexture(3553,t);gl.texImage2D(3553,0,6408,6408,5121,cn);gl.generateMipmap(3553);tex.push(t)}
+  const white=gl.createTexture();gl.bindTexture(3553,white);gl.texImage2D(3553,0,6408,1,1,0,6408,5121,new Uint8Array([255,255,255,255]));gl.texParameteri(3553,10241,9729);
+  const buf=(data,target=34962)=>{const b=gl.createBuffer();gl.bindBuffer(target,b);gl.bufferData(target,data,35044);return b};
+  const meshes=j.meshes.map(m=>m.primitives.map(p=>{const at={};
+    for(const[n,key]of[['p','POSITION'],['n','NORMAL'],['uv','TEXCOORD_0'],['j','JOINTS_0'],['w','WEIGHTS_0']])if(p.attributes[key]!=null){const a=acc(p.attributes[key]);at[n]={b:buf(a.d),k:a.k,type:a.type}}
+    const ix=acc(p.indices),pos=acc(p.attributes.POSITION).d,mat=j.materials[p.material].pbrMetallicRoughness,bt=mat.baseColorTexture;
+    return{at,ib:buf(ix.d,34963),n:ix.count,it:ix.type,pos,col:mat.baseColorFactor||[1,1,1,1],tex:bt?tex[j.textures[bt.index].source]:white}}));
+  const anims={};
+  for(const a of j.animations||[])anims[a.name]=a.channels.map(ch=>{const s=a.samplers[ch.sampler];return{node:ch.target.node,path:ch.target.path,t:acc(s.input).d,v:acc(s.output)}});
+  const skins=(j.skins||[]).map(s=>({joints:s.joints,ibm:acc(s.inverseBindMatrices).d}));
+  return{j,meshes,anims,skins};
+}
+function pose(m,list){
+  const N=m.j.nodes.map(n=>({t:(n.translation||[0,0,0]).slice(),r:(n.rotation||[0,0,0,1]).slice(),s:(n.scale||[1,1,1]).slice(),m:n.matrix}));
+  for(const[name,time]of list)for(const ch of m.anims[name]||[]){
+    const T=ch.t,k=ch.v.k,V=ch.v.d;let i=0;while(i<T.length-1&&T[i+1]<=time)i++;
+    const n=Math.min(i+1,T.length-1),f=n>i?Math.max(0,Math.min(1,(time-T[i])/(T[n]-T[i]))):0;
+    const a=V.subarray(i*k,i*k+k),b=V.subarray(n*k,n*k+k);let sign=1;
+    if(k===4&&a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]<0)sign=-1;
+    const out=Array.from(a,(x,q)=>x+(b[q]*sign-x)*f);
+    if(k===4){const l=Math.hypot(...out);for(let q=0;q<4;q++)out[q]/=l}
+    const key={translation:'t',rotation:'r',scale:'s'}[ch.path];if(key)N[ch.node][key]=out;
+  }
+  const world=[];const walk=(i,p)=>{const x=N[i];world[i]=mul(p,x.m?new Float32Array(x.m):trs(x.t,x.r,x.s));for(const ch of m.j.nodes[i].children||[])walk(ch,world[i])};
+  for(const r of m.j.scenes[0].nodes)walk(r,I());
+  return world;
+}
+function prim(p,M,J,flashless){
+  gl.uniformMatrix4fv(U.M,false,M);gl.uniform1f(U.skin,J?1:0);if(J)gl.uniformMatrix4fv(U['J[0]'],false,J);
+  gl.uniform4fv(U.col,p.col);gl.bindTexture(3553,p.tex);
+  for(const n in A){if(A[n]<0)continue;const a=p.at[n];if(!a){gl.disableVertexAttribArray(A[n]);continue}
+    gl.enableVertexAttribArray(A[n]);gl.bindBuffer(34962,a.b);gl.vertexAttribPointer(A[n],a.k,a.type,a.type===5121&&n==='w',0,0)}
+  gl.bindBuffer(34963,p.ib);gl.drawElements(4,p.n,p.it,0);
+}
+
+/* del pack: 3 armas, separadas por su posicion en Z. gatillo=[x,z] */
+const PACK={rifle:{z:[-4.6,1],trig:[-.4,-2.5],s:.062},cazador:{z:[1,99],trig:[0,2.6],s:.095,f:-1},pesada:{z:[-99,-4.6],trig:[0,-7.7],s:.055}};
+const TRIG=[.155,-.05,0]; /* gatillo de la escopeta */
+let arm,pack,self={ready:false,muzzle:null};
+function split(){ /* separa los triangulos del pack en las 3 armas */
+  for(const k in PACK){const g=PACK[k];g.parts=[];let minx=1e9,sumz=0,nz=0,sy=0;
+    for(const mesh of pack.meshes)for(const p of mesh){
+      const src=new Uint32Array(p.ixData),keep=[];
+      for(let i=0;i<src.length;i+=3){const z=(p.pos[src[i]*3+2]+p.pos[src[i+1]*3+2]+p.pos[src[i+2]*3+2])/3;
+        if(z>=g.z[0]&&z<g.z[1]){keep.push(src[i],src[i+1],src[i+2]);
+          for(let q=0;q<3;q++){const v=src[i+q]*3;if(p.pos[v]<minx){minx=p.pos[v]}sy+=p.pos[v+1];nz++}}}
+      if(keep.length){const ib=gl.createBuffer();gl.bindBuffer(34963,ib);gl.bufferData(34963,new Uint32Array(keep),35044);g.parts.push({...p,ib,n:keep.length,it:5125})}
+    }
+    g.y=sy/nz;g.minx=minx;
+  }
+}
+self.init=async()=>{
+  arm=await load('m-brazo');pack=await load('m-armas');
+  pack.meshes.forEach((m,mi)=>m.forEach((p,pi)=>{const a=pack.j.accessors[pack.j.meshes[mi].primitives[pi].indices],v=pack.j.bufferViews[a.bufferView];p.ixData=null}));
+  /* leer indices de vuelta desde el archivo */
+  const bin=Uint8Array.from(atob(document.getElementById('m-armas').textContent.trim()),ch=>ch.charCodeAt(0)).buffer,off=28+new DataView(bin).getUint32(12,true);
+  pack.meshes.forEach((m,mi)=>m.forEach((p,pi)=>{const a=pack.j.accessors[pack.j.meshes[mi].primitives[pi].indices],v=pack.j.bufferViews[a.bufferView],o=off+(v.byteOffset||0)+(a.byteOffset||0);p.ixData=bin.slice(o,o+a.count*4)}));
+  split();self.ready=true;
+};
+self.clear=()=>{gl.clearColor(0,0,0,0);gl.clear(16384|256);self.muzzle=null};
+/* anim: [nombre,tiempo]; dy/kick: bajar el arma y retroceso */
+self.draw=(gun,anim,dy,kick)=>{
+  if(!self.ready)return;
+  const w=innerWidth,h=innerHeight,d=Math.min(devicePixelRatio||1,2);
+  if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}
+  gl.viewport(0,0,c.width,c.height);self.clear();gl.enable(2929);
+  const world=pose(arm,anim?[['P_Escopeta',0],anim]:[['P_Escopeta',0]]);
+  const names=arm.j.nodes.map(n=>n.name),cam=names.indexOf('MainCamera');
+  const view=mul(trs([0,0,0],[0,1,0,0],[1,1,1]),inv(world[cam])); /* la camara del modelo mira a +Z */
+  const asp=w/h,fov=(asp<1?75:52)*Math.PI/180,f=1/Math.tan(fov/2),nr=.01,fr=20;
+  const P=new Float32Array([f/asp,0,0,0,0,f,0,0,0,0,(fr+nr)/(nr-fr),-1,0,0,2*fr*nr/(nr-fr),0]);
+  const V=mul(trs([0,-dy,kick*.015],[Math.sin(kick*.04),0,0,Math.cos(kick*.04)],[1,1,1]),view);
+  gl.uniformMatrix4fv(U.P,false,P);
+  let gunM=null;
+  arm.j.nodes.forEach((n,i)=>{
+    if(n.mesh==null)return;
+    if(n.name.startsWith('Escopeta_Modelo'))gunM=mul(V,world[i]);
+    if(n.skin!=null){const s=arm.skins[n.skin],J=new Float32Array(16*s.joints.length);
+      s.joints.forEach((jn,k)=>J.set(mul(world[jn],s.ibm.subarray(k*16,k*16+16)),k*16));
+      for(const p of arm.meshes[n.mesh])prim(p,V,J)}
+    else if(gun==='escopeta')for(const p of arm.meshes[n.mesh])prim(p,mul(V,world[i]));
+  });
+  let tip=[-.56,0,0];
+  if(gun!=='escopeta'&&gunM){
+    const g=PACK[gun],s=g.s,u=g.f||1; /* u=-1: viene de cabeza en el archivo */
+    /* pack: frente -X, arriba +Z  ->  escopeta: frente -X, arriba +Y */
+    const fit=new Float32Array([s,0,0,0, 0,0,-s*u,0, 0,s*u,0,0, TRIG[0]-g.trig[0]*s,TRIG[1]-g.trig[1]*s*u,g.y*s*u,1]);
+    for(const p of g.parts)prim(p,mul(gunM,fit));
+    tip=[TRIG[0]+(g.minx-g.trig[0])*s,0,0];
+  }
+  if(gunM){const q=mul(P,gunM),v=[0,1,2,3].map(r=>q[r]*tip[0]+q[4+r]*tip[1]+q[8+r]*tip[2]+q[12+r]);
+    if(v[3]>0)self.muzzle=[(v[0]/v[3]+1)/2*w,(1-v[1]/v[3])/2*h]}
+};
+return self;
+})();
+
+const video=$('cam'),cv=$('cv'),ctx=cv.getContext('2d');
+const BROKER='wss://broker.emqx.io:8084/mqtt';
+const myId=Math.random().toString(36).slice(2,10);
+let myName='',squad='',client=null,base='';
+const online={};           // id -> {name,busy,t}
+let room=null;             // {id,host,players:{id:{name,hp,k}}}
+let pending=null;
+const WEAPONS={
+  escopeta:{name:'ESCOPETA',mag:6,delay:900,reload:2200,pellets:8,dmg:7,spread:.075,auto:false},
+  rifle:{name:'RIFLE',mag:20,delay:180,reload:1400,pellets:1,dmg:12,spread:0,auto:true},
+  cazador:{name:'CAZADOR',mag:5,delay:1100,reload:2400,pellets:1,dmg:35,spread:0,auto:false},
+  pesada:{name:'FRANCO',mag:4,delay:1400,reload:3000,pellets:1,dmg:55,spread:0,auto:false}};
+const fullAmmo=()=>Object.fromEntries(Object.entries(WEAPONS).map(([k,w])=>[k,w.mag]));
+let gunId='escopeta',ammos=fullAmmo(),reloadT;
+let playing=false,solo=false,hp=100,reloading=false,lastShot=0,firing=false,recoil=0,flash=0,hurt=0,kills=0;
+let targetId=null,soloHp=100,out=[],model=null,people=[],floats=[],audio=null,wake=null,stream=null;
+
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let msgT;function say(t,ms=2500){$('msg').textContent=t;clearTimeout(msgT);if(ms)msgT=setTimeout(()=>$('msg').textContent='',ms)}
+function show(s){document.querySelectorAll('.screen').forEach(e=>e.classList.toggle('on',e.id===s))}
+
+/* ---------- red ---------- */
+function pub(topic,obj){client&&client.publish(base+topic,JSON.stringify(obj))}
+const to=(id,obj)=>pub('p/'+id,{...obj,from:myId,name:myName});
+const toRoom=obj=>{if(room)for(const id in room.players)if(id!==myId)to(id,{...obj,room:room.id})};
+function beat(){pub('presence',{id:myId,name:myName,busy:playing||(!!room&&Object.keys(room.players).length>1)})}
+
+function connect(){
+  say('Conectando…',0);
+  base='guerra-ar-v1/'+squad+'/';
+  client=mqtt.connect(BROKER,{clientId:'gar_'+myId,keepalive:20,
+    will:{topic:base+'presence',payload:JSON.stringify({id:myId,gone:true}),qos:0}});
+  client.on('connect',()=>{client.subscribe([base+'presence',base+'p/'+myId],()=>{beat();say('En línea')})});
+  client.on('reconnect',()=>say('Reconectando…',0));
+  client.on('message',(topic,data)=>{
+    let m;try{m=JSON.parse(data.toString())}catch(e){return}
+    if(topic===base+'presence'){
+      if(m.id===myId)return;
+      if(m.gone){delete online[m.id];dropped(m.id)}
+      else{const nuevo=!online[m.id];online[m.id]={name:String(m.name).slice(0,12),busy:m.busy,t:Date.now()};
+        if(nuevo){beat();if(!playing)say(online[m.id].name+' entró al juego')}}
+      renderLobby();
+    }else onDirect(m);
+  });
+  setInterval(()=>{beat();for(const id in online)if(Date.now()-online[id].t>9000){delete online[id];dropped(id)}renderLobby()},2000);
+}
+
+function newRoom(){room={id:myId+Date.now().toString(36),host:myId,players:{[myId]:{name:myName,hp:100}}}}
+function sendRoster(){toRoom({type:'roster',players:room.players,host:room.host})}
+function onDirect(m){
+  const from=m.from,name=String(m.name).slice(0,12);
+  if(m.type==='invite'){
+    if(playing||pending)return to(from,{type:'no'});
+    pending={from,room:m.room,name};
+    $('invText').innerHTML='<b>'+esc(name)+'</b> te invita a la guerra';
+    $('invite').style.display='block';beep(880,.2);navigator.vibrate&&navigator.vibrate([200,100,200]);
+    return;
+  }
+  if(m.type==='no')return say(name+' no puede ahora');
+  if(m.type==='yes'){
+    if(!room||m.room!==room.id||room.host!==myId)return;
+    if(playing||Object.keys(room.players).length>=4)return to(from,{type:'no'});
+    room.players[from]={name,hp:100};sendRoster();renderLobby();return say(name+' se unió');
+  }
+  if(!room||m.room!==room.id||(m.type!=='roster'&&!room.players[from]))return;
+  if(m.type==='roster'&&from===room.host){room.players=m.players;renderLobby()}
+  if(m.type==='start'&&from===room.host){room.players=m.players;startGame(false)}
+  if(m.type==='bye'){dropped(from)}
+  if(m.type==='hit'&&playing&&hp>0){
+    hp=Math.max(0,hp-m.dmg);hurt=1;navigator.vibrate&&navigator.vibrate(120);beep(120,.15);
+    room.players[myId].hp=hp;
+    toRoom({type:'hp',hp,by:from});
+    if(hp===0)eliminated(name)
+  }
+  if(m.type==='hp'){
+    const p=room.players[from];if(!p)return;p.hp=m.hp;
+    if(m.hp<=0){out.unshift(p.name);remove(from);if(m.by===myId)kills++;say(m.by===myId?'¡Eliminaste a '+p.name+'!':p.name+' fue eliminado');checkWin();renderLobby()}
+  }
+}
+function remove(id){
+  delete room.players[id];
+  if(room.host===id)room.host=Object.keys(room.players).sort()[0];
+}
+function eliminated(by){
+  const n=Object.keys(room.players).length;
+  stopGame();room=null;renderLobby();beat();
+  show('s-end');$('endTitle').textContent='ELIMINADO';
+  $('podium').innerHTML=`<p class="muted">Te eliminó <b>${esc(by)}</b>. Saliste de la partida. Quedaste en el lugar ${n}.</p>`;
+}
+function dropped(id){
+  if(!room||!room.players[id]||id===myId)return;
+  say(room.players[id].name+' salió');
+  if(!playing&&id===room.host)room=null;
+  else{remove(id);if(playing)checkWin()}
+  renderLobby();
+}
+function leaveRoom(){toRoom({type:'bye'});room=null;renderLobby();beat()}
+
+function renderLobby(){
+  const list=Object.entries(online);
+  $('online').innerHTML=list.length?list.map(([id
